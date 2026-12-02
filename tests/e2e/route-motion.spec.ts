@@ -22,6 +22,7 @@ import {
 } from './route-presentation-timing';
 import { documentRecordRoute } from '../../src/lib/document-route';
 import { holdRouteWork } from './held-route-work';
+import { openMoreHistoryFilters } from './history-filter-controls';
 import { createClient } from '@supabase/supabase-js';
 import fixture from '../fixtures/auth.json' with { type: 'json' };
 import { withDisposablePasswordAccount } from './disposable-password-account';
@@ -3292,8 +3293,9 @@ for (const width of [1280, 390]) {
       exact: true,
     });
     await expect(form).toBeVisible();
+    await openMoreHistoryFilters(form);
     await form
-      .getByLabel('Tracking type', { exact: true })
+      .getByRole('combobox', { name: 'Tracking type', exact: true })
       .selectOption('quantity');
     const slow = await holdRouteWork(page, '/history');
     try {
@@ -3308,7 +3310,7 @@ for (const width of [1280, 390]) {
       await expect(
         page
           .getByRole('form', { name: 'Filter history' })
-          .getByLabel('Tracking type'),
+          .getByRole('combobox', { name: 'Tracking type', exact: true }),
       ).toHaveValue('quantity');
       await expect(routeProgress(page)).toHaveAttribute(
         'data-visible',

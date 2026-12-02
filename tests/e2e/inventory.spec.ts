@@ -20,6 +20,7 @@ import { expect, test, type Page, type Locator } from '@playwright/test';
 import { countFeedback } from './count-feedback-support';
 import fixture from '../fixtures/auth.json' with { type: 'json' };
 import { chooseLocation } from './location-picker';
+import { openMoreHistoryFilters } from './history-filter-controls';
 import { createClient } from '@supabase/supabase-js';
 
 async function login(page: Page, role: 'staff' | 'viewer' = 'staff') {
@@ -156,7 +157,10 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
   const detailUrl = page.url();
   const name = await page.getByRole('heading', { level: 1 }).innerText(),
     viewport = page.viewportSize();
-  await page.goto('/inventory?q=' + encodeURIComponent(name));
+  // Per-location rows expose each holding's location link; grouped rows summarize.
+  await page.goto(
+    '/inventory?' + new URLSearchParams({ q: name, view: 'holdings' }),
+  );
   const record = page.getByRole('link', { name, exact: true }),
     row = page.locator('[id^="inventory-row-"]').filter({ has: record });
   await expect(record).toBeVisible();
@@ -999,7 +1003,10 @@ test('quantity core persists multi-location receives, partial and all transfers,
   await expect(
     page.getByText('Record details updated', { exact: true }),
   ).toHaveCount(0);
-  await page.goto('/inventory?q=' + encodeURIComponent(name));
+  // One holdings row per location; the default grouped view shows one item row.
+  await page.goto(
+    '/inventory?' + new URLSearchParams({ q: name, view: 'holdings' }),
+  );
   await expect(
     page.getByRole('link', { name: name + ' updated', exact: true }),
   ).toHaveCount(2);
@@ -1100,6 +1107,7 @@ test('quantity core persists multi-location receives, partial and all transfers,
     page.getByRole('heading', { name: 'Quantity item archived', exact: true }),
   ).toBeVisible();
   const historyFilter = page.getByRole('form', { name: 'Filter history' });
+  await openMoreHistoryFilters(historyFilter);
   await chooseLocation(historyFilter, 'Location', 'ITC-L');
   await historyFilter
     .getByRole('button', { name: 'Filter history', exact: true })

@@ -1,6 +1,6 @@
 import { createRoutePresentationLifetime } from '@/components/experience/route-presentation-lifetime';
 import { bindRouteActionResults } from '@/components/experience/route-action-result';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { HistoryFilters as ActualFilters } from './history-filters';
 import { PrivacyReadinessContext } from '@/components/auth/privacy-readiness';
@@ -174,6 +174,19 @@ it('keeps an incompatible direct URL selection visible and recoverable', () => {
   expect(
     screen.getByRole('button', { name: 'Clear event type' }),
   ).toBeVisible();
+});
+it('keeps the history filter form contract used by browser workflows', () => {
+  render(<HistoryFilters {...base} params={{ type: 'quantity' }} />);
+  const form = screen.getByRole('form', { name: 'Filter history' });
+  expect(
+    within(form).getByRole('combobox', { name: 'Tracking type' }),
+  ).toHaveValue('quantity');
+  expect(
+    within(form).getByRole('button', { name: 'Filter history' }),
+  ).toBeVisible();
+  expect(screen.getAllByRole('form', { name: 'Filter history' })).toHaveLength(
+    1,
+  );
 });
 it('labels canonical UTC instants separately from the preset zone', () => {
   render(

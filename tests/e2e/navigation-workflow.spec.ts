@@ -826,7 +826,7 @@ for (const width of [1280, 375, 390]) {
         actions.getByRole('link', { name: 'History', exact: true }),
       ).toHaveAttribute('href', '/history?location=ITC-RED');
       const exportHref = await actions
-        .getByRole('link', { name: 'Export', exact: true })
+        .getByRole('link', { name: 'Matching holdings CSV', exact: true })
         .getAttribute('href');
       const exportQuery = new URL(exportHref!, page.url()).searchParams;
       expect(exportQuery.get('location')).toBe('ITC-RED');

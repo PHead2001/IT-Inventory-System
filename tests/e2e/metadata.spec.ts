@@ -561,18 +561,35 @@ test('creation clears every linked required-field error during correction and bo
     await expect(page).toHaveURL(/\/inventory\/quantity\/[0-9a-f-]+$/);
     const id = new URL(page.url()).pathname.split('/').at(-1)!;
     owned.quantities.add(id);
-    await page.goto('/inventory?q=' + encodeURIComponent(name));
+    // Inventory rows preview only the custom columns a person selects.
+    await page.goto(
+      '/inventory?' +
+        new URLSearchParams({
+          q: name,
+          view: 'holdings',
+          density: 'comfortable',
+          columns: previewIds.slice(0, 3).join(','),
+        }),
+    );
     const row = page
       .getByRole('listitem')
       .filter({ has: page.getByRole('link', { name, exact: true }) });
-    await expect(row).toContainText('Owner reference: ' + uuidLookingAnswer);
-    await expect(row).toContainText('Device count: 7');
-    await expect(row).toContainText('Long note: ' + boundedAnswer);
+    // Selected columns render each label beside its bounded answer.
+    const literal = (text: string) =>
+      text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pair = (label: string, answer: string) =>
+      new RegExp(literal(label) + '\\s*' + literal(answer));
+    await expect(row).toContainText(pair('Owner reference', uuidLookingAnswer));
+    await expect(row).toContainText(pair('Device count', '7'));
+    await expect(row).toContainText(pair('Long note', boundedAnswer));
     await expect(
-      row.getByRole('link', { name: 'View all details', exact: true }),
+      row.getByRole('link', {
+        name: 'Preview shortened · full details',
+        exact: true,
+      }),
     ).toBeVisible();
     await expect(row).not.toContainText(longAnswer);
-    await expect(row).not.toContainText('Needed by:');
+    await expect(row).not.toContainText('Needed by');
     for (const field of fields) await expect(row).not.toContainText(field.id);
     await page.goto('/labels');
     const search = page.getByRole('form', {

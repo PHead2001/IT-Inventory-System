@@ -949,6 +949,8 @@ test('authors all twelve types through the UI and preserves their preview, creat
   expect(baseRow[baseRows[0].indexOf('Name')]).toBe(record);
   expect(baseRow[baseRows[0].indexOf('Type')]).toBe('Quantity');
   expect(baseRow[baseRows[0].indexOf('Category')]).toBe(category);
+  // Choosing a download closes the export menu; reopen it for the next file.
+  await page.getByText('Export CSV', { exact: true }).click();
   const customDownloadEvent = page.waitForEvent('download');
   await page
     .getByRole('link', { name: 'Inventory with custom fields', exact: true })

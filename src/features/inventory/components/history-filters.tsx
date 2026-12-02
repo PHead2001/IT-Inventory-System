@@ -411,11 +411,12 @@ export function HistoryFilters({
     <section
       ref={host}
       className={panel + ' mb-4 space-y-3'}
-      aria-label="Filter history"
+      aria-label="History filters"
     >
       {visible && (
         <>
           <form
+            aria-label="Filter history"
             noValidate
             onSubmit={(e) => {
               e.preventDefault();
@@ -673,7 +674,7 @@ export function HistoryFilters({
             ))}
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={!filter.valid}>
-                Apply history filters
+                Filter history
               </Button>
               {exportEnabled ? (
                 <a

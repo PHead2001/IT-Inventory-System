@@ -750,7 +750,9 @@ test('Office codes, compact duplicate child links and empty destination remain a
     await page.getByRole('link', { name: 'Include all statuses' }).click();
     await expect(page.getByText('No recorded inventory here.')).toBeVisible();
     const downloaded = page.waitForEvent('download');
-    await page.getByRole('link', { name: 'Export' }).click();
+    await page
+      .getByRole('link', { name: 'Matching holdings CSV', exact: true })
+      .click();
     const path = testInfo.outputPath('empty-destination.csv');
     await (await downloaded).saveAs(path);
     expect(csvRows(await readFile(path, 'utf8'))).toHaveLength(1);
