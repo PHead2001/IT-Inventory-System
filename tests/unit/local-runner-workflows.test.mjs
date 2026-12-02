@@ -16,21 +16,19 @@ const preview = readWorkflow('preview-access.yml');
 const pilot = readWorkflow('local-runner-pilot.yml');
 const pilotLabel =
   "${{ format('it-inventory-pilot-{0}', github.event.pull_request.head.sha || github.sha) }}";
-const reuseLabel =
-  "${{ ((github.event_name == 'pull_request' && (toJSON(github.event.pull_request.draft) != 'false' || github.event.pull_request.state != 'open')) || (needs.reuse_evidence.result == 'success' && needs.reuse_evidence.outputs.reuse == 'true')) && 'it-inventory-light' || 'it-inventory-heavy' }}";
-const closeoutRouting =
-  "${{ fromJSON((github.event_name == 'pull_request' && github.repository == 'PHead2001/IT-Inventory-System' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[62,64,65,66,67]'), github.event.pull_request.number)) && '[\"ubuntu-24.04\"]' || (((github.event_name == 'pull_request' && (toJSON(github.event.pull_request.draft) != 'false' || github.event.pull_request.state != 'open')) || (needs.reuse_evidence.result == 'success' && needs.reuse_evidence.outputs.reuse == 'true')) && '[\"self-hosted\",\"it-inventory-light\"]' || '[\"self-hosted\",\"it-inventory-heavy\"]')) }}";
-const sameRepositoryPr =
-  "github.event_name == 'pull_request' && github.repository == 'PHead2001/IT-Inventory-System' && github.event.pull_request.head.repo.full_name == github.repository";
-const openReadyPr =
-  "toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open'";
-const closeoutNumbers =
-  'contains(fromJSON(\'["62","64","65","66","67"]\'), toJSON(github.event.pull_request.number))';
-const isolatedRoomNumbers =
-  'contains(fromJSON(\'["62","64","65","67"]\'), toJSON(github.event.pull_request.number))';
-const closeoutDeadline = `\${{ (${sameRepositoryPr} && ${closeoutNumbers} && ${openReadyPr}) && (${isolatedRoomNumbers} && 80 || 60) || 40 }}`;
+const hostedRunner = 'ubuntu-24.04';
+// Foundation CI runs on GitHub-hosted runners. Each job keeps a fixed deadline.
+const hostedJobs = Object.freeze({
+  reuse_evidence: 5,
+  browser: 45,
+  required: 45,
+  production_database: 20,
+});
+const browserShards = Object.freeze({
+  'chromium-exclusive': 6,
+  'chromium-parallel': 2,
+});
 const roomFlag = 'E2E_ISOLATE_ROOM';
-const roomFlagExpression = `\${{ (${sameRepositoryPr} && ${isolatedRoomNumbers} && ${openReadyPr}) && '1' || '0' }}`;
 const readyForFull =
   "(github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open'))";
 const fullOnly =
@@ -106,25 +104,27 @@ function auditWorkflowRouting(name, source) {
       Object.hasOwn(step.env ?? {}, roomFlag),
     );
     const labels = job['runs-on'];
-    if (
-      name === 'ci.yml' &&
-      jobName === 'required' &&
-      labels === closeoutRouting
-    ) {
-      if (job['timeout-minutes'] !== closeoutDeadline)
+    if (name === 'ci.yml' && Object.hasOwn(hostedJobs, jobName)) {
+      if (labels !== hostedRunner)
+        throw new Error(`${identity}: unapproved runs-on`);
+      if (job['timeout-minutes'] !== hostedJobs[jobName])
         throw new Error(`${identity}: unapproved hosted deadline`);
-      if (
-        roomFlagSteps.length !== 1 ||
-        roomFlagSteps[0].id !== 'e2e' ||
-        roomFlagSteps[0].env[roomFlag] !== roomFlagExpression
-      )
-        throw new Error(`${identity}: unapproved browser room isolation`);
+      if (jobName === 'browser') {
+        if (
+          roomFlagSteps.length !== 1 ||
+          roomFlagSteps[0].name !== 'Validate browser shard' ||
+          roomFlagSteps[0].env[roomFlag] !== '1'
+        )
+          throw new Error(`${identity}: unapproved browser room isolation`);
+        continue;
+      }
+      if (roomFlagSteps.length)
+        throw new Error(`${identity}: room isolation outside reviewed step`);
       continue;
     }
     if (roomFlagSteps.length)
       throw new Error(`${identity}: room isolation outside reviewed step`);
-    if (job['timeout-minutes'] === closeoutDeadline)
-      throw new Error(`${identity}: hosted deadline outside reviewed job`);
+    // Other workflows keep their reviewed self-hosted profiles until retired.
     if (
       !Array.isArray(labels) ||
       labels.length !== 2 ||
@@ -136,16 +136,38 @@ function auditWorkflowRouting(name, source) {
       name === 'local-runner-pilot.yml' &&
       jobName === 'pilot' &&
       labels[1] === pilotLabel;
-    const reviewedReuse =
-      name === 'ci.yml' && jobName === 'required' && labels[1] === reuseLabel;
-    if (!profileLabels.has(labels[1]) && !reviewedPilot && !reviewedReuse)
+    if (!profileLabels.has(labels[1]) && !reviewedPilot)
       throw new Error(`${identity}: unapproved runs-on`);
   }
   return Object.keys(workflow.jobs).length;
 }
 
+const evaluate = (expression, github, reuse = '', browser = 'success') => {
+  const body = String(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  return new Function(
+    'github',
+    'needs',
+    'toJSON',
+    'always',
+    'cancelled',
+    `return (${body});`,
+  )(
+    github,
+    {
+      reuse_evidence: {
+        result: reuse === 'true' ? 'success' : 'skipped',
+        outputs: { reuse },
+      },
+      browser: { result: browser },
+    },
+    JSON.stringify,
+    () => true,
+    () => false,
+  );
+};
+
 describe('disposable local runner workflow contracts', () => {
-  it('keeps fallback draft and malformed PRs light and uncertified without running full gate markers', () => {
+  it('routes every Foundation CI job to a fixed hosted runner and keeps draft PRs uncertified', () => {
     const required = foundation.jobs.required;
     expect(foundation.on.pull_request.types).toEqual([
       'opened',
@@ -157,35 +179,17 @@ describe('disposable local runner workflow contracts', () => {
     expect(foundation.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
     );
-    const browserFlag = required.steps.find((step) => step.id === 'e2e').env[
-      roomFlag
-    ];
-    expect(required['timeout-minutes']).toBe(closeoutDeadline);
-    expect(browserFlag).toBe(roomFlagExpression);
-    const evaluate = (expression, github, reuse = '') => {
-      const body = expression.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-      return new Function(
-        'github',
-        'needs',
-        'toJSON',
-        'always',
-        'fromJSON',
-        'contains',
-        `return (${body});`,
-      )(
-        github,
-        {
-          reuse_evidence: {
-            result: reuse === 'true' ? 'success' : 'skipped',
-            outputs: { reuse },
-          },
-        },
-        JSON.stringify,
-        () => true,
-        JSON.parse,
-        (values, value) => values.includes(value),
-      );
-    };
+    expect(Object.keys(foundation.jobs)).toEqual([
+      'reuse_evidence',
+      'browser',
+      'required',
+      'production_database',
+    ]);
+    for (const [job, minutes] of Object.entries(hostedJobs)) {
+      expect(foundation.jobs[job]['runs-on'], job).toBe(hostedRunner);
+      expect(foundation.jobs[job]['timeout-minutes'], job).toBe(minutes);
+    }
+    const browser = foundation.jobs.browser;
     for (const pull_request of [
       { draft: true, state: 'open' },
       { state: 'open' },
@@ -193,12 +197,7 @@ describe('disposable local runner workflow contracts', () => {
       { draft: false, state: 'closed' },
     ]) {
       const github = { event_name: 'pull_request', event: { pull_request } };
-      expect(evaluate(required['runs-on'], github)).toEqual([
-        'self-hosted',
-        'it-inventory-light',
-      ]);
-      expect(evaluate(required['timeout-minutes'], github)).toBe(40);
-      expect(evaluate(browserFlag, github)).toBe('0');
+      expect(evaluate(browser.if, github)).toBe(false);
       for (const id of [
         'npm_setup',
         'install',
@@ -225,32 +224,17 @@ describe('disposable local runner workflow contracts', () => {
         ).if,
       ).toBe('always()');
     }
-    const github = {
+    const ready = {
       event_name: 'pull_request',
       event: { pull_request: { draft: false, state: 'open' } },
     };
-    expect(evaluate(required['runs-on'], github)).toEqual([
-      'self-hosted',
-      'it-inventory-heavy',
-    ]);
-    expect(evaluate(required['timeout-minutes'], github)).toBe(40);
-    expect(evaluate(browserFlag, github)).toBe('0');
+    expect(evaluate(browser.if, ready)).toBe(true);
     expect(
-      evaluate(required.steps.find((step) => step.id === 'install').if, github),
+      evaluate(required.steps.find((step) => step.id === 'install').if, ready),
     ).toBe(true);
     const main = { event_name: 'push', event: {} };
-    expect(evaluate(required['runs-on'], main)).toEqual([
-      'self-hosted',
-      'it-inventory-heavy',
-    ]);
-    expect(evaluate(required['runs-on'], main, 'true')).toEqual([
-      'self-hosted',
-      'it-inventory-light',
-    ]);
-    expect(evaluate(required['timeout-minutes'], main)).toBe(40);
-    expect(evaluate(required['timeout-minutes'], main, 'true')).toBe(40);
-    expect(evaluate(browserFlag, main)).toBe('0');
-    expect(evaluate(browserFlag, main, 'true')).toBe('0');
+    expect(evaluate(browser.if, main)).toBe(true);
+    expect(evaluate(browser.if, main, 'true')).toBe(false);
     expect(
       evaluate(
         required.steps.find((step) => step.id === 'install').if,
@@ -258,89 +242,86 @@ describe('disposable local runner workflow contracts', () => {
         'true',
       ),
     ).toBe(false);
-    const repository = 'PHead2001/IT-Inventory-System';
-    const closeout = (number, draft = false) => ({
-      event_name: 'pull_request',
-      repository,
-      event: {
-        pull_request: {
-          number,
-          draft,
-          state: 'open',
-          head: { repo: { full_name: repository } },
-        },
-      },
+  });
+
+  it('shards each browser project across fresh machines and covers every shard once', () => {
+    const browser = foundation.jobs.browser;
+    expect(browser.needs).toEqual(['reuse_evidence']);
+    expect(browser.if).toBe(
+      '${{ always() && !cancelled() && ' + fullOnly + ' }}',
+    );
+    expect(browser.permissions).toEqual({ contents: 'read' });
+    expect(browser.environment).toBeUndefined();
+    expect(JSON.stringify(browser)).not.toContain('secrets.');
+    expect(browser.strategy['fail-fast']).toBe(false);
+    const entries = browser.strategy.matrix.include;
+    expect(Object.keys(browser.strategy.matrix)).toEqual(['include']);
+    const expected = Object.entries(browserShards).flatMap(([project, total]) =>
+      Array.from({ length: total }, (_, index) => ({
+        project,
+        shard: `${index + 1}/${total}`,
+      })),
+    );
+    expect(entries).toEqual(expected);
+    const run = browser.steps.find((step) => step.run === 'npm run test:e2e');
+    expect(run.name).toBe('Validate browser shard');
+    expect(run.env).toEqual({
+      E2E_PROJECT: '${{ matrix.project }}',
+      E2E_SHARD: '${{ matrix.shard }}',
+      [roomFlag]: '1',
     });
-    for (const number of [62, 64, 65, 66, 67]) {
-      for (const draft of [true, false]) {
-        const context = closeout(number, draft);
-        expect(evaluate(required['runs-on'], context)).toEqual([
-          'ubuntu-24.04',
-        ]);
-        const isolatesRoom = !draft && [62, 64, 65, 67].includes(number);
-        expect(evaluate(required['timeout-minutes'], context)).toBe(
-          draft ? 40 : isolatesRoom ? 80 : 60,
-        );
-        expect(evaluate(browserFlag, context)).toBe(isolatesRoom ? '1' : '0');
-        expect(
-          evaluate(
-            required['timeout-minutes'],
-            closeout(String(number), draft),
-          ),
-        ).toBe(40);
-        expect(evaluate(browserFlag, closeout(String(number), draft))).toBe(
-          '0',
-        );
-        for (const id of ['install', 'e2e', 'db_stop', 'full_completion'])
-          expect(
-            evaluate(required.steps.find((step) => step.id === id).if, context),
-            `${number}/${draft}/${id}`,
-          ).toBe(!draft);
-      }
+    const runs = browser.steps.map((step) => step.run).filter(Boolean);
+    for (const command of [
+      'test "$(git rev-parse HEAD)" = "$TESTED_SHA"',
+      'npm ci --prefer-offline',
+      'npm run db:start',
+      'npm run db:reset',
+      'node scripts/install-ci-browser.mjs',
+      'npm run test:e2e',
+      'npm run db:stop',
+    ])
+      expect(runs, command).toContain(command);
+    expect(
+      browser.steps.find((step) => step.run === 'npm run db:stop').if,
+    ).toBe('always()');
+    expect(
+      browser.steps.find((step) => step.uses?.startsWith('actions/checkout@'))
+        .with.ref,
+    ).toBe('${{ env.TESTED_SHA }}');
+    for (const step of browser.steps)
+      if (step.run || step.uses?.startsWith('actions/checkout@'))
+        expect(step['continue-on-error'], step.run).toBeUndefined();
+  });
+
+  it('requires every browser shard before the stable required check can pass', () => {
+    const required = foundation.jobs.required;
+    expect(required.needs).toEqual(['reuse_evidence', 'browser']);
+    for (const id of ['browser_install', 'e2e']) {
+      const step = required.steps.find((entry) => entry.id === id);
+      expect(step.run, id).toBe('test "$BROWSER_RESULT" = success');
+      expect(step.env, id).toEqual({
+        BROWSER_RESULT: '${{ needs.browser.result }}',
+      });
+      expect(step.if, id).toBe(fullOnly);
+      expect(step['continue-on-error'], id).toBeUndefined();
     }
-    for (const number of [61, 63, 68]) {
-      for (const draft of [true, false]) {
-        const context = closeout(number, draft);
-        expect(evaluate(required['runs-on'], context)).toEqual([
-          'self-hosted',
-          draft ? 'it-inventory-light' : 'it-inventory-heavy',
-        ]);
-        expect(evaluate(required['timeout-minutes'], context)).toBe(40);
-        expect(evaluate(browserFlag, context)).toBe('0');
-      }
-    }
-    const pr62 = closeout(62);
-    const withPullRequest = (overrides) => ({
-      ...pr62,
-      event: { pull_request: { ...pr62.event.pull_request, ...overrides } },
-    });
-    for (const context of [
-      { ...pr62, event_name: 'pull_request_target' },
-      { ...pr62, event_name: 'workflow_dispatch' },
-      { ...pr62, event_name: 'push' },
-      { ...pr62, repository: 'other/IT-Inventory-System' },
-      withPullRequest({
-        head: { repo: { full_name: 'fork/IT-Inventory-System' } },
-      }),
+    const bash =
+      process.platform === 'win32'
+        ? join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe')
+        : 'bash';
+    for (const [result, status] of [
+      ['success', 0],
+      ['failure', 1],
+      ['cancelled', 1],
+      ['skipped', 1],
+      ['', 1],
     ]) {
-      expect(evaluate(required['runs-on'], context)).toEqual([
-        'self-hosted',
-        'it-inventory-heavy',
-      ]);
-      expect(evaluate(required['timeout-minutes'], context)).toBe(40);
-      expect(evaluate(browserFlag, context)).toBe('0');
-    }
-    for (const context of [
-      withPullRequest({ state: 'closed' }),
-      withPullRequest({ state: undefined }),
-      withPullRequest({ draft: undefined }),
-      withPullRequest({ draft: 'false' }),
-      withPullRequest({ number: undefined }),
-      withPullRequest({ number: null }),
-      withPullRequest({ head: { repo: {} } }),
-    ]) {
-      expect(evaluate(required['timeout-minutes'], context)).toBe(40);
-      expect(evaluate(browserFlag, context)).toBe('0');
+      const outcome = spawnSync(
+        bash,
+        ['--noprofile', '--norc', '-c', 'test "$BROWSER_RESULT" = success'],
+        { encoding: 'utf8', env: { ...process.env, BROWSER_RESULT: result } },
+      );
+      expect(outcome.status, result).toBe(status);
     }
   });
 
@@ -398,15 +379,6 @@ describe('disposable local runner workflow contracts', () => {
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(23);
     expect(result.stdout).toBe('install --global npm@11.11.0\n');
-  });
-
-  it('keeps browser preparation mandatory on the full path with a verified-cache helper', () => {
-    const browser = foundation.jobs.required.steps.find(
-      (step) => step.id === 'browser_install',
-    );
-    expect(browser.run).toBe('node scripts/install-ci-browser.mjs');
-    expect(browser.if).toBe(fullOnly);
-    expect(browser['continue-on-error']).toBeUndefined();
   });
 
   it.each([
@@ -496,103 +468,79 @@ describe('disposable local runner workflow contracts', () => {
       'pilot expression outside reviewed job',
       `runs-on:\n      - self-hosted\n      - ${pilotLabel}`,
     ],
-    ['closeout expression outside reviewed job', `runs-on: ${closeoutRouting}`],
   ])('rejects a newly added workflow/job with %s', (_name, body) => {
     const futureWorkflow = `name: Newly added workflow\non: workflow_dispatch\njobs:\n  future_job:\n    ${body}\n`;
     expect(() => auditWorkflowRouting('future.yaml', futureWorkflow)).toThrow();
   });
 
-  it('rejects broadened closeout expressions, hosted siblings and reusable required jobs', () => {
-    expect(auditWorkflowRouting('ci.yml', ci)).toBe(3);
-    for (const expression of [
-      closeoutRouting.replace('ubuntu-24.04', 'ubuntu-latest'),
-      closeoutRouting.replace('[62,64,65,66,67]', '[62,63,64,65,66,67]'),
-      closeoutRouting.replace(
-        'github.event.pull_request.head.repo.full_name == github.repository && ',
-        '',
-      ),
-      closeoutRouting.replace(
-        "github.repository == 'PHead2001/IT-Inventory-System' && ",
-        '',
-      ),
-    ])
+  it('rejects a broadened hosted runner, deadline or added hosted sibling job', () => {
+    expect(auditWorkflowRouting('ci.yml', ci)).toBe(4);
+    for (const [from, to, error] of [
+      [
+        '    runs-on: ubuntu-24.04\n    timeout-minutes: 45\n    permissions:\n      contents: read\n      actions',
+        '    runs-on: ubuntu-latest\n    timeout-minutes: 45\n    permissions:\n      contents: read\n      actions',
+        'ci.yml:required: unapproved runs-on',
+      ],
+      [
+        '    runs-on: ubuntu-24.04\n    timeout-minutes: 45\n    permissions:\n      contents: read\n      actions',
+        '    runs-on: ubuntu-24.04\n    timeout-minutes: 120\n    permissions:\n      contents: read\n      actions',
+        'ci.yml:required: unapproved hosted deadline',
+      ],
+      [
+        '    runs-on: ubuntu-24.04\n    timeout-minutes: 20',
+        '    runs-on: [self-hosted, it-inventory-light]\n    timeout-minutes: 20',
+        'ci.yml:production_database: unapproved runs-on',
+      ],
+    ]) {
+      expect(ci.split(from), from).toHaveLength(2);
       expect(() =>
-        auditWorkflowRouting('ci.yml', ci.replace(closeoutRouting, expression)),
-      ).toThrow('ci.yml:required');
+        auditWorkflowRouting('ci.yml', ci.replace(from, to)),
+      ).toThrow(error);
+    }
     expect(() =>
       auditWorkflowRouting(
         'ci.yml',
-        `${ci}  sibling:\n    runs-on: ${closeoutRouting}\n`,
+        `${ci}  sibling:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 45\n`,
       ),
-    ).toThrow('ci.yml:sibling');
+    ).toThrow('ci.yml:sibling: unapproved runs-on');
+    expect(() =>
+      auditWorkflowRouting(
+        'preview-access.yml',
+        'jobs:\n  provision:\n    runs-on: ubuntu-24.04\n',
+      ),
+    ).toThrow('preview-access.yml:provision: unapproved runs-on');
     expect(() =>
       auditWorkflowRouting(
         'ci.yml',
-        `jobs:\n  required:\n    runs-on: ${closeoutRouting}\n    uses: owner/repo/.github/workflows/ci.yml@main\n`,
+        'jobs:\n  required:\n    runs-on: ubuntu-24.04\n    uses: owner/repo/.github/workflows/ci.yml@main\n',
       ),
     ).toThrow('unexamined reusable workflow job');
   });
 
-  it('rejects a broadened hosted deadline or that deadline on another job', () => {
-    for (const deadline of [
-      '60',
-      closeoutDeadline.replace("github.event_name == 'pull_request' && ", ''),
-      closeoutDeadline.replace(
-        `contains(fromJSON('["62","64","65","66","67"]'), toJSON(github.event.pull_request.number)) && `,
-        '',
-      ),
-      closeoutDeadline.replace('"62","64"', '"62","63","64"'),
-      closeoutDeadline.replace(
-        'toJSON(github.event.pull_request.number)',
-        'github.event.pull_request.number',
-      ),
-      closeoutDeadline.replace(
-        "github.repository == 'PHead2001/IT-Inventory-System' && ",
-        '',
-      ),
-      closeoutDeadline.replace(
-        'github.event.pull_request.head.repo.full_name == github.repository && ',
-        '',
-      ),
-      closeoutDeadline.replace(
-        "toJSON(github.event.pull_request.draft) == 'false' && ",
-        '',
-      ),
-      closeoutDeadline.replace(
-        " && github.event.pull_request.state == 'open'",
-        '',
-      ),
-      closeoutDeadline.replace(isolatedRoomNumbers, closeoutNumbers),
-      closeoutDeadline.replace('&& 80', '&& 81'),
-      closeoutDeadline.replace('|| 60', '|| 61'),
-      closeoutDeadline.replace('|| 40', '|| 60'),
-    ])
-      expect(() =>
-        auditWorkflowRouting('ci.yml', ci.replace(closeoutDeadline, deadline)),
-      ).toThrow('ci.yml:required: unapproved hosted deadline');
+  it('rejects a broadened room-isolation flag or a flag outside the browser shard step', () => {
+    const flag = "          E2E_ISOLATE_ROOM: '1'";
+    expect(ci.split(flag)).toHaveLength(2);
     expect(() =>
       auditWorkflowRouting(
         'ci.yml',
-        `${ci}  sibling:\n    runs-on: [self-hosted, it-inventory-light]\n    timeout-minutes: ${closeoutDeadline}\n`,
+        ci.replace(flag, "          E2E_ISOLATE_ROOM: '0'"),
       ),
-    ).toThrow('ci.yml:sibling: hosted deadline outside reviewed job');
-  });
-
-  it('rejects a broadened room-isolation flag or a flag outside the browser step', () => {
-    for (const expression of [
-      '1',
-      roomFlagExpression.replace(isolatedRoomNumbers, closeoutNumbers),
-      roomFlagExpression.replace(` && ${openReadyPr}`, ''),
-    ])
-      expect(() =>
-        auditWorkflowRouting(
-          'ci.yml',
-          ci.replace(roomFlagExpression, expression),
-        ),
-      ).toThrow('ci.yml:required: unapproved browser room isolation');
+    ).toThrow('ci.yml:browser: unapproved browser room isolation');
     expect(() =>
-      auditWorkflowRouting('ci.yml', ci.replace('id: e2e', 'id: other')),
-    ).toThrow('ci.yml:required: unapproved browser room isolation');
+      auditWorkflowRouting(
+        'ci.yml',
+        ci.replace('name: Validate browser shard', 'name: Other step'),
+      ),
+    ).toThrow('ci.yml:browser: unapproved browser room isolation');
+    expect(() =>
+      auditWorkflowRouting(
+        'ci.yml',
+        ci.replace(
+          '          BROWSER_RESULT: ${{ needs.browser.result }}\n      - name: Stop',
+          "          BROWSER_RESULT: ${{ needs.browser.result }}\n          E2E_ISOLATE_ROOM: '1'\n      - name: Stop",
+        ),
+      ),
+    ).toThrow('ci.yml:required: room isolation outside reviewed step');
     expect(() =>
       auditWorkflowRouting(
         'ci.yml',
@@ -613,38 +561,31 @@ describe('disposable local runner workflow contracts', () => {
     ).toThrow('future.yaml:overlooked_job');
   });
 
-  it('limits hosted closeout routing to the required job and retains reviewed sibling profiles without Actions cache', () => {
+  it('keeps the remaining self-hosted workflows on reviewed profiles without Actions cache', () => {
     const workflows = ['ci.yml', 'preview-access.yml'];
     const profiles = {
-      required: 'dynamic',
-      reuse_evidence: 'light',
-      production_database: 'light',
+      reuse_evidence: 'hosted',
+      browser: 'hosted',
+      required: 'hosted',
+      production_database: 'hosted',
       provision: 'light',
     };
     let jobs = 0;
     for (const name of workflows) {
       const workflow = readWorkflow(name);
       expect(workflow, name).not.toMatch(/\bcache:\s*npm|actions\/cache@/);
-      const jobSource = workflow.split(/\r?\njobs:\r?\n/)[1];
-      const definitions = [
-        ...jobSource.matchAll(
-          /^  ([\w-]+):\s*\r?\n([\s\S]*?)(?=^  [\w-]+:|$(?![\s\S]))/gm,
-        ),
-      ];
-      expect(definitions.length, name).toBeGreaterThan(0);
-      for (const [, job, body] of definitions) {
+      for (const [job, body] of Object.entries(load(workflow).jobs)) {
         expect(profiles[job], `${name}:${job}`).toBeDefined();
-        if (job === 'required')
-          expect(load(workflow).jobs.required['runs-on']).toBe(closeoutRouting);
-        else
-          expect(body.match(/^    runs-on:.*$/gm), `${name}:${job}`).toEqual([
-            `    runs-on: [self-hosted, it-inventory-${profiles[job]}]`,
-          ]);
+        expect(body['runs-on'], `${name}:${job}`).toEqual(
+          profiles[job] === 'hosted'
+            ? hostedRunner
+            : ['self-hosted', `it-inventory-${profiles[job]}`],
+        );
+        jobs += 1;
       }
       expect(workflow, name).not.toContain('it-inventory-ephemeral');
-      jobs += definitions.length;
     }
-    expect(jobs).toBe(4);
+    expect(jobs).toBe(5);
   });
 
   it('isolates the pilot on a SHA-specific runner label without the generic assignment', () => {
@@ -734,11 +675,14 @@ describe('disposable local runner workflow contracts', () => {
     );
     expect(artifact).toContain('::warning::Failure diagnostics');
     expect(required).toContain('run: npm run test:db');
-    expect(required).toContain('run: npm run test:e2e');
+    expect(required).not.toContain('run: npm run test:e2e');
+    expect(ci.split('  browser:')[1].split('  required:')[0]).toContain(
+      'run: npm run test:e2e',
+    );
     expect(
       foundation.jobs.required.steps.find((step) => step.id === 'db_stop').if,
     ).toBe('${{ always() && ' + fullOnly + ' }}');
-    expect(ci.match(/continue-on-error:/g)).toHaveLength(2);
+    expect(ci.match(/continue-on-error:/g)).toHaveLength(3);
     const workflow = load(ci);
     const steps = workflow.jobs.required.steps;
     const sourceInspection = steps.find(
@@ -794,11 +738,11 @@ describe('disposable local runner workflow contracts', () => {
       APP_ENV: 'ci',
     });
     expect(steps.find((step) => step.id === 'e2e').env).toEqual({
-      [roomFlag]: roomFlagExpression,
+      BROWSER_RESULT: '${{ needs.browser.result }}',
     });
     expect(workflow.jobs.required.environment).toBeUndefined();
     expect(JSON.stringify(workflow.jobs.required)).not.toContain('secrets.');
-    expect(workflow.jobs.required.needs).toEqual(['reuse_evidence']);
+    expect(workflow.jobs.required.needs).toEqual(['reuse_evidence', 'browser']);
     expect(workflow.jobs.required.if).toBe('${{ always() && !cancelled() }}');
     const decision = steps.find(
       (step) => step.run === 'node scripts/ci-required.mjs',
@@ -827,8 +771,10 @@ describe('disposable local runner workflow contracts', () => {
     expect(ci).toContain(
       'TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}',
     );
-    expect(ci.match(/ref: \$\{\{ env\.TESTED_SHA \}\}/g)).toHaveLength(3);
-    expect(ci).toContain('test "$(git rev-parse HEAD)" = "$TESTED_SHA"');
+    expect(ci.match(/ref: \$\{\{ env\.TESTED_SHA \}\}/g)).toHaveLength(4);
+    expect(
+      ci.match(/test "\$\(git rev-parse HEAD\)" = "\$TESTED_SHA"/g),
+    ).toHaveLength(2);
     expect(ci).toContain('environment: production-database');
     expect(ci).toContain('needs: [required]');
     expect(ci).toContain(

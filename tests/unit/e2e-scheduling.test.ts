@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { e2eScheduling, parallelSpecs } from '../../scripts/e2e-scheduling';
+import { shardArgs } from '../../scripts/e2e-shard.mjs';
 
 type DiscoveredSpec = {
   file: string;
@@ -161,6 +162,29 @@ function discover(
 }
 
 describe('browser scheduling', () => {
+  it('runs every hosted full-suite test exactly once across the CI browser shards', () => {
+    const matrix = [
+      ...readFileSync('.github/workflows/ci.yml', 'utf8').matchAll(
+        /^ {10}- \{ project: ([\w-]+), shard: (\d+\/\d+) \}$/gm,
+      ),
+    ].map(([, project, shard]) => ({ project, shard }));
+    expect(matrix.length).toBeGreaterThan(1);
+    const full = discover(true, [], false, 'github-hosted');
+    const sharded = matrix.flatMap(({ project, shard }) => {
+      const entries = discover(
+        true,
+        shardArgs({ E2E_PROJECT: project, E2E_SHARD: shard }),
+        false,
+        'github-hosted',
+      );
+      expect(entries.length, project + ' ' + shard).toBeGreaterThan(0);
+      return entries.map((entry) => entry.project + ' ' + entry.key);
+    });
+    expect(new Set(sharded).size).toBe(sharded.length);
+    expect(sharded.sort()).toEqual(
+      full.map((entry) => entry.project + ' ' + entry.key).sort(),
+    );
+  }, 180_000);
   it('keeps independently authenticated fixture-client cleanup local in parallel specs', () => {
     expect(
       unsafeFixtureSignOuts("caller.auth.signOut({ scope: 'local' });"),
@@ -193,8 +217,8 @@ describe('browser scheduling', () => {
       (entry) => entry.file === 'experience-recordings.spec.ts',
     );
     expect(recordings).toHaveLength(2);
-    expect(baseline).toHaveLength(371);
-    expect(scheduled).toHaveLength(371);
+    expect(baseline).toHaveLength(373);
+    expect(scheduled).toHaveLength(373);
     expect(new Set(scheduled.map((entry) => entry.key)).size).toBe(
       scheduled.length,
     );

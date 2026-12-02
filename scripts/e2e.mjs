@@ -5,12 +5,15 @@ import {
   installLocalFileKey,
   retireLocalFileKey,
 } from './file-key-fixture.mjs';
+import { shardArgs } from './e2e-shard.mjs';
 let fileKey = null;
+
 let fileStatus = null;
 try {
   await withLocalPasswordPolicy(async () => {
     try {
       const playwrightArgs = process.argv.slice(2);
+      const shard = shardArgs();
       // The telemetry spec needs the same server-side Preview opt-in as the hosted
       // feature. Keep ordinary focused E2E runs in the default, disabled state.
       const testTelemetry =
@@ -44,7 +47,9 @@ try {
       };
       // Public environment values are build inputs. Never reuse a build from another backend.
       npm(['run', 'build'], { env });
-      npm(['exec', '--', 'playwright', 'test', ...playwrightArgs], { env });
+      npm(['exec', '--', 'playwright', 'test', ...playwrightArgs, ...shard], {
+        env,
+      });
     } finally {
       if (fileKey && fileStatus) {
         try {

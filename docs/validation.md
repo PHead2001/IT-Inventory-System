@@ -71,35 +71,40 @@ failure is intentional uncertified feedback, not a defect to repair with a push.
 
 Foundation CI handles opened, reopened,
 synchronize, ready_for_review and converted_to_draft events, cancelling superseded
-runs for that PR. By default a draft uses a light runner and ends the stable
-`required` check with an explicit uncertified failure before dependency
-installation. Missing or malformed PR state is also rejected. Drafts emit no
-full-completion or executed workflow-source marker and cannot supply reusable
-success evidence. Marking ready
-for review runs the full heavy gate for the current SHA; converting back to draft
-invalidates certification even when the head SHA is unchanged.
+runs for that PR. Every Foundation CI job runs on GitHub-hosted `ubuntu-24.04`;
+the repository is public, so standard hosted minutes are not metered. A draft
+ends the stable `required` check with an explicit uncertified failure before
+dependency installation. Missing or malformed PR state is also rejected. Drafts
+emit no full-completion or executed workflow-source marker and cannot supply
+reusable success evidence. Marking ready for review runs the full gate for the
+current SHA; converting back to draft invalidates certification even when the
+head SHA is unchanged.
 
-For the temporary closeout of PRs 62, 64, 65, 66 and 67, Foundation CI routes only
-the `required` job to GitHub-hosted `ubuntu-24.04` when the event is `pull_request`
-in `PHead2001/IT-Inventory-System` and the head repository matches. This includes
-drafts, whose existing uncertified decision still applies. Every other case uses
-the existing light/heavy routing. For open, ready PRs from the matching
-repository, the required job allows eighty minutes on 62, 64, 65 and 67. PR 66
-has a sixty-minute deadline. The broader limit gives the hosted runner time to finish
-after a sixty-minute run reached the deadline during parallel browser testing.
-For 62, 64, 65 and 67, the browser step runs the 29 cases in `00-room.spec.ts` in the
-single-worker exclusive phase alongside the five already-exclusive room cases.
-The other browser files follow the normal partition, with up to two workers in
-the parallel phase. Local, focused and other CI runs follow the default schedule.
-Other required jobs retain forty minutes. The full validation chain still
-includes database cleanup and bounds failure artifact upload to two minutes.
+Browser workflows run in the `browser` matrix job, one fresh hosted machine per
+shard, each with its own locked install, disposable database, backend-specific
+build, browser preparation and cleanup. Pinned Playwright shards only top-level
+projects, so `scripts/e2e-shard.mjs` selects one full-suite project per shard:
+six shards of the single-worker `chromium-exclusive` project and two of
+`chromium-parallel`, which drops only its ordering dependency on the exclusive
+project because each shard owns a fresh database. `00-room.spec.ts` runs in the
+exclusive project on hosted shards. A discovery regression proves the shards run
+every full-suite case exactly once. Because shards do not share database state,
+each spec must create the records it needs rather than relying on another spec.
+Shards do not cancel each other on failure, and each uploads its own bounded
+failure artifact.
+
+The `required` job waits for every shard. Its `Prepare browser` and
+`Validate browser workflows` gates pass only when the `browser` job result is
+success, so a failed, cancelled or skipped shard fails the stable check. It then
+runs the offline application validation and database start/reset/tests/type
+comparison itself. Deadlines are 45 minutes for each browser shard and for
+`required`, 5 for the reuse probe and 20 for production database delivery.
 
 Ready PRs retain fresh locked installation, the offline application build, clean
 database start/reset/tests/type comparison, browser preparation, backend-specific
 E2E build/browser execution and cleanup. Both builds are intentional: the offline
 build proves database independence, and the E2E build binds runtime public backend
-values. The installed runner's deadline and measured job duration require separate
-evidence.
+values.
 
 Main retains its conservative exact-tree, latest-attempt reuse proof and immediate
 reverification of all mandatory evidence steps and the workflow-source marker. Missing or invalid evidence
@@ -113,8 +118,7 @@ clean worktree, local/remote parity or applicable preview/visual acceptance.
 
 The default schedule starts `00-room.spec.ts` early in the two-worker
 parallel phase. Pinned Playwright sorts file groups lexically and dispatches them
-in that order. The hosted closeout schedule above puts that file first in the
-exclusive phase. Discovery regressions compare the collected case identities
+in that order. Hosted CI shards put that file first in the exclusive project. Discovery regressions compare the collected case identities
 across all schedules and check room-first ordering in the default parallel phase.
 
 The three global occupancy snapshot journeys live in

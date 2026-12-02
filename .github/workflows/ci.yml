@@ -14,8 +14,8 @@ env:
 jobs:
   reuse_evidence:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: [self-hosted, it-inventory-light]
-    timeout-minutes: 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
       actions: read
@@ -36,11 +36,69 @@ jobs:
         run: node scripts/ci-reuse.mjs
         env:
           GH_TOKEN: ${{ github.token }}
-  required:
+  browser:
+    name: Browser ${{ matrix.project }} ${{ matrix.shard }}
     needs: [reuse_evidence]
+    if: ${{ always() && !cancelled() && (github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open')) && needs.reuse_evidence.outputs.reuse != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      # Playwright shards only top-level projects, so each project is sharded on its own.
+      # Every shard owns a fresh database; together the entries cover the suite exactly once.
+      matrix:
+        include:
+          - { project: chromium-exclusive, shard: 1/6 }
+          - { project: chromium-exclusive, shard: 2/6 }
+          - { project: chromium-exclusive, shard: 3/6 }
+          - { project: chromium-exclusive, shard: 4/6 }
+          - { project: chromium-exclusive, shard: 5/6 }
+          - { project: chromium-exclusive, shard: 6/6 }
+          - { project: chromium-parallel, shard: 1/2 }
+          - { project: chromium-parallel, shard: 2/2 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: |
+          if ! runner_npm_version="$(npm --version)" || [ "$runner_npm_version" != "11.11.0" ]; then
+            npm install --global npm@11.11.0
+          fi
+      - run: npm ci --prefer-offline
+      - run: npm run db:start
+      - run: npm run db:reset
+      - run: node scripts/install-ci-browser.mjs
+      - name: Validate browser shard
+        run: npm run test:e2e
+        env:
+          E2E_PROJECT: ${{ matrix.project }}
+          E2E_SHARD: ${{ matrix.shard }}
+          E2E_ISOLATE_ROOM: '1'
+      - if: always()
+        run: npm run db:stop
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: failure() || cancelled()
+        continue-on-error: true
+        timeout-minutes: 2
+        with:
+          name: browser-failures-${{ env.TESTED_SHA }}-${{ matrix.project }}-${{ strategy.job-index }}
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 7
+  required:
+    needs: [reuse_evidence, browser]
     if: ${{ always() && !cancelled() }}
-    runs-on: ${{ fromJSON((github.event_name == 'pull_request' && github.repository == 'PHead2001/IT-Inventory-System' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('[62,64,65,66,67]'), github.event.pull_request.number)) && '["ubuntu-24.04"]' || (((github.event_name == 'pull_request' && (toJSON(github.event.pull_request.draft) != 'false' || github.event.pull_request.state != 'open')) || (needs.reuse_evidence.result == 'success' && needs.reuse_evidence.outputs.reuse == 'true')) && '["self-hosted","it-inventory-light"]' || '["self-hosted","it-inventory-heavy"]')) }}
-    timeout-minutes: ${{ (github.event_name == 'pull_request' && github.repository == 'PHead2001/IT-Inventory-System' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["62","64","65","66","67"]'), toJSON(github.event.pull_request.number)) && toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open') && (contains(fromJSON('["62","64","65","67"]'), toJSON(github.event.pull_request.number)) && 80 || 60) || 40 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
@@ -116,16 +174,19 @@ jobs:
         id: db_types
         if: (github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open')) && needs.reuse_evidence.outputs.reuse != 'true'
         run: npm run db:types:check
+      # Browser workflows run in the sharded browser job; these gates require every shard.
       - name: Prepare browser
         id: browser_install
         if: (github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open')) && needs.reuse_evidence.outputs.reuse != 'true'
-        run: node scripts/install-ci-browser.mjs
+        run: test "$BROWSER_RESULT" = success
+        env:
+          BROWSER_RESULT: ${{ needs.browser.result }}
       - name: Validate browser workflows
         id: e2e
         if: (github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open')) && needs.reuse_evidence.outputs.reuse != 'true'
-        run: npm run test:e2e
+        run: test "$BROWSER_RESULT" = success
         env:
-          E2E_ISOLATE_ROOM: ${{ (github.event_name == 'pull_request' && github.repository == 'PHead2001/IT-Inventory-System' && github.event.pull_request.head.repo.full_name == github.repository && contains(fromJSON('["62","64","65","67"]'), toJSON(github.event.pull_request.number)) && toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open') && '1' || '0' }}
+          BROWSER_RESULT: ${{ needs.browser.result }}
       - name: Stop disposable database
         id: db_stop
         if: ${{ always() && (github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open')) && needs.reuse_evidence.outputs.reuse != 'true' }}
@@ -178,8 +239,8 @@ jobs:
     name: ${{ github.event_name == 'push' && 'Production database ready' || 'Production database inactive (PR)' }}
     if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [required]
-    runs-on: [self-hosted, it-inventory-light]
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     environment: production-database
     steps:
       - name: Require successful main tests

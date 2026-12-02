@@ -198,6 +198,7 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
     { auth: { persistSession: false, autoRefreshToken: false } },
   );
+  const siteCode = 'E2E-ISSUE-' + randomUUID().slice(0, 8).toUpperCase();
   try {
     expect(
       (
@@ -207,6 +208,13 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
         })
       ).error,
     ).toBeNull();
+    // Issue needs an active destination site. Own one instead of relying on
+    // sites another spec happened to leave in this database.
+    await acceptanceCommand(client, 'site_create', {
+      code: siteCode,
+      name: 'Issue source fixture ' + siteCode,
+      notes: null,
+    });
     const before = await client
       .from('quantity_items')
       .select('name,version,updated_at')
@@ -293,6 +301,18 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
       issue.getByRole('option', { name: /1B.*13 units available/ }),
     ).toBeVisible();
   } finally {
+    const site = await client
+      .from('sites')
+      .select('id,version,active')
+      .eq('code', siteCode)
+      .maybeSingle();
+    if (site.data?.active)
+      await acceptanceCommand(client, 'site_set_active', {
+        site_id: site.data.id,
+        expected_version: String(site.data.version),
+        active: false,
+        reason: 'Owned issue fixture cleanup',
+      });
     // This SDK client owns a separate session from the browser and parallel
     // fixtures sharing the staff account. End only its own fixture session.
     await client.auth.signOut({ scope: 'local' });
