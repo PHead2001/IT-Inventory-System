@@ -1234,7 +1234,7 @@ test('one trusted light job provisions only opening, reopening, readiness or man
       ),
     ['provision'],
   );
-  assert.match(workflow, /runs-on: \[self-hosted, it-inventory-light\]/);
+  assert.match(workflow, /runs-on: ubuntu-24\.04/);
   assert.match(workflow, /timeout-minutes: 15/);
   assert.match(workflow, /ref: refs\/heads\/main/);
   assert.match(

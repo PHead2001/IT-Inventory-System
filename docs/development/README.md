@@ -32,13 +32,13 @@ A reported conflict needs owner review; database reset does not repair bindings.
 
 For an existing local stack, run `npm run db:stop` and `npm run db:start` to apply
 the new bindings to its existing project and volume. Do not reset or delete volumes
-to migrate ports. In ignored `.env.local` (or an owner-managed runner `local.env`),
+to migrate ports. In ignored `.env.local`,
 change only a recognized old `NEXT_PUBLIC_SUPABASE_URL` loopback HTTP origin on
 54321 to the same host on 45321 through its existing local configuration workflow.
 Recognized hosts are `127.0.0.1`, `localhost` and `[::1]`, with no credentials,
 path beyond `/`, query or fragment. Confirm the local URL from CLI status without
-publishing keys. Preserve credentials and hosted/staging URLs. Runner installation
-and network configuration are separate owner actions. Restart the app and rebuild
+publishing keys. Preserve credentials and hosted/staging URLs. Network configuration
+is a separate owner action. Restart the app and rebuild
 production-mode local artifacts because the public URL is a build input.
 
 Use the repository `db:start` command for a clean checkout. It writes the ignored local Supabase Storage version override (`v1.77.9`) before starting the pinned CLI and verifies that the running Storage container uses that exact tag from one of the CLI's official registries. Local reset and database tests fail before running against a different Storage image. If an older local stack is already running, use `npm run db:stop` followed by `npm run db:start`; this local image override does not change a linked or hosted Supabase project. A CLI `link` may refresh the ignored cache, so the next `db:start` restores the local override.
@@ -142,7 +142,7 @@ Run `npm run validate:db` after persistence/security changes. Regenerate and com
 
 Use focused Vitest tests while iterating; run formatting and relevant complete gates before certification. Room parsing needs no Docker; room-to-database contracts do.
 
-Local Windows runs without `CI` or `VERCEL` cap Vitest workers and Next.js page-data/static-generation workers at two. Linux, CI and Vercel retain their existing defaults; the cap preserves test selection and assertions. Playwright already uses at most two workers for the full suite and one for focused runs. Next.js compilation and other tools can still use additional processes, so these caps are not a total host resource limit. Run one local validation at a time and avoid overlapping it with a heavy self-hosted runner job on the same computer. The browser performance report currently collects resource samples only on Linux; a Windows pass alone does not prove that host memory stayed below its limit.
+Local Windows runs without `CI` or `VERCEL` cap Vitest workers and Next.js page-data/static-generation workers at two. Linux, CI and Vercel retain their existing defaults; the cap preserves test selection and assertions. Playwright already uses at most two workers for the full suite and one for focused runs. Next.js compilation and other tools can still use additional processes, so these caps are not a total host resource limit. Run one local validation at a time. The browser performance report currently collects resource samples only on Linux; a Windows pass alone does not prove that host memory stayed below its limit.
 
 ## Inventory Core iteration
 
