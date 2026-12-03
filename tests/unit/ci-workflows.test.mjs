@@ -13,17 +13,7 @@ const readWorkflow = (name) =>
   readFileSync(`.github/workflows/${name}`, 'utf8');
 const ci = readWorkflow('ci.yml');
 const preview = readWorkflow('preview-access.yml');
-const pilot = readWorkflow('local-runner-pilot.yml');
-const pilotLabel =
-  "${{ format('it-inventory-pilot-{0}', github.event.pull_request.head.sha || github.sha) }}";
 const hostedRunner = 'ubuntu-24.04';
-// Foundation CI runs on GitHub-hosted runners. Each job keeps a fixed deadline.
-const hostedJobs = Object.freeze({
-  reuse_evidence: 5,
-  browser: 45,
-  required: 45,
-  production_database: 20,
-});
 const browserShards = Object.freeze({
   'chromium-exclusive': 6,
   'chromium-parallel': 2,
@@ -33,11 +23,6 @@ const readyForFull =
   "(github.event_name != 'pull_request' || (toJSON(github.event.pull_request.draft) == 'false' && github.event.pull_request.state == 'open'))";
 const fullOnly =
   readyForFull + " && needs.reuse_evidence.outputs.reuse != 'true'";
-const profileLabels = new Set([
-  'it-inventory-light',
-  'it-inventory-mid',
-  'it-inventory-heavy',
-]);
 const foundation = load(ci);
 const npmSetup = foundation.jobs.required.steps.find(
   (step) => step.id === 'npm_setup',
@@ -81,6 +66,18 @@ function exerciseNpmSetup(version, probeStatus = 0, installStatus = 0) {
   );
 }
 
+// Every workflow job runs on the fixed hosted image with a reviewed deadline.
+const hostedJobs = Object.freeze({
+  'ci.yml': {
+    reuse_evidence: 5,
+    browser: 45,
+    required: 45,
+    production_database: 20,
+  },
+  'preview-access.yml': { provision: 15 },
+  'staging-sync.yml': { prepare_staging: 2, sync_git: 2, sync_users: 5 },
+});
+
 function auditWorkflowRouting(name, source) {
   const workflow = load(source);
   if (
@@ -100,48 +97,29 @@ function auditWorkflowRouting(name, source) {
       throw new Error(`${identity}: unexamined reusable workflow job`);
     if (Object.hasOwn(job.env ?? {}, roomFlag))
       throw new Error(`${identity}: room isolation outside reviewed step`);
+    const deadline = Object.hasOwn(hostedJobs, name)
+      ? hostedJobs[name][jobName]
+      : undefined;
+    if (deadline === undefined || job['runs-on'] !== hostedRunner)
+      throw new Error(`${identity}: unapproved runs-on`);
+    if (job['timeout-minutes'] !== deadline)
+      throw new Error(`${identity}: unapproved hosted deadline`);
     const roomFlagSteps = (job.steps ?? []).filter((step) =>
       Object.hasOwn(step.env ?? {}, roomFlag),
     );
-    const labels = job['runs-on'];
-    if (name === 'ci.yml' && Object.hasOwn(hostedJobs, jobName)) {
-      if (labels !== hostedRunner)
-        throw new Error(`${identity}: unapproved runs-on`);
-      if (job['timeout-minutes'] !== hostedJobs[jobName])
-        throw new Error(`${identity}: unapproved hosted deadline`);
-      if (jobName === 'browser') {
-        if (
-          roomFlagSteps.length !== 1 ||
-          roomFlagSteps[0].name !== 'Validate browser shard' ||
-          roomFlagSteps[0].env[roomFlag] !== '1'
-        )
-          throw new Error(`${identity}: unapproved browser room isolation`);
-        continue;
-      }
-      if (roomFlagSteps.length)
-        throw new Error(`${identity}: room isolation outside reviewed step`);
-      continue;
-    }
-    if (roomFlagSteps.length)
+    if (name === 'ci.yml' && jobName === 'browser') {
+      if (
+        roomFlagSteps.length !== 1 ||
+        roomFlagSteps[0].name !== 'Validate browser shard' ||
+        roomFlagSteps[0].env[roomFlag] !== '1'
+      )
+        throw new Error(`${identity}: unapproved browser room isolation`);
+    } else if (roomFlagSteps.length)
       throw new Error(`${identity}: room isolation outside reviewed step`);
-    // Other workflows keep their reviewed self-hosted profiles until retired.
-    if (
-      !Array.isArray(labels) ||
-      labels.length !== 2 ||
-      labels[0] !== 'self-hosted' ||
-      typeof labels[1] !== 'string'
-    )
-      throw new Error(`${identity}: unapproved runs-on`);
-    const reviewedPilot =
-      name === 'local-runner-pilot.yml' &&
-      jobName === 'pilot' &&
-      labels[1] === pilotLabel;
-    if (!profileLabels.has(labels[1]) && !reviewedPilot)
-      throw new Error(`${identity}: unapproved runs-on`);
   }
   return Object.keys(workflow.jobs).length;
 }
-
+const ciJobs = hostedJobs['ci.yml'];
 const evaluate = (expression, github, reuse = '', browser = 'success') => {
   const body = String(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   return new Function(
@@ -166,7 +144,7 @@ const evaluate = (expression, github, reuse = '', browser = 'success') => {
   );
 };
 
-describe('disposable local runner workflow contracts', () => {
+describe('CI workflow contracts', () => {
   it('routes every Foundation CI job to a fixed hosted runner and keeps draft PRs uncertified', () => {
     const required = foundation.jobs.required;
     expect(foundation.on.pull_request.types).toEqual([
@@ -185,7 +163,7 @@ describe('disposable local runner workflow contracts', () => {
       'required',
       'production_database',
     ]);
-    for (const [job, minutes] of Object.entries(hostedJobs)) {
+    for (const [job, minutes] of Object.entries(ciJobs)) {
       expect(foundation.jobs[job]['runs-on'], job).toBe(hostedRunner);
       expect(foundation.jobs[job]['timeout-minutes'], job).toBe(minutes);
     }
@@ -381,65 +359,6 @@ describe('disposable local runner workflow contracts', () => {
     expect(result.stdout).toBe('install --global npm@11.11.0\n');
   });
 
-  it.each([
-    [0, 0, 0, 0],
-    [1, 0, 0, 1],
-    [1, 27, 27, undefined],
-  ])(
-    'reuses the exact pilot image or pulls a miss (%s, %s)',
-    (cachedStatus, pullStatus, status, pulls) => {
-      const run = load(pilot).jobs.pilot.steps.find((step) =>
-        step.run?.includes('docker pull'),
-      ).run;
-      const image = run.match(/image='(alpine@sha256:[a-f0-9]{64})'/)[1];
-      const fragment = run.match(
-        /if ! timeout 30s docker image inspect[^]*?\n\s*fi/,
-      )[0];
-      const bash =
-        process.platform === 'win32'
-          ? join(process.env.ProgramFiles, 'Git/bin/bash.exe')
-          : 'bash';
-      const result = spawnSync(
-        bash,
-        [
-          '--noprofile',
-          '--norc',
-          '-e',
-          '-o',
-          'pipefail',
-          '-c',
-          `
-      pulls=0
-      timeout() { shift; "$@"; }
-      docker() {
-        if [ "$1" = image ]; then return "$FIXTURE_CACHED_STATUS"; fi
-        if [ "$1" = pull ]; then pulls=$((pulls+1)); return "$FIXTURE_PULL_STATUS"; fi
-        return 99
-      }
-      image='${image}'
-      ${fragment}
-      printf '%s' "$pulls"
-    `,
-        ],
-        {
-          encoding: 'utf8',
-          timeout: 10_000,
-          env: {
-            ...process.env,
-            FIXTURE_CACHED_STATUS: String(cachedStatus),
-            FIXTURE_PULL_STATUS: String(pullStatus),
-          },
-        },
-      );
-      expect(result.error).toBeUndefined();
-      expect(result.status, result.stderr).toBe(status);
-      if (pulls !== undefined) expect(result.stdout).toBe(String(pulls));
-      expect(run).toContain('docker create --name "$container"');
-      expect(run).toContain('docker start --attach "$container"');
-      expect(run).toContain('docker rm "$container"');
-    },
-  );
-
   it('audits every job in every YAML workflow, including future files, without reusable workflow bypasses', () => {
     const workflows = readdirSync('.github/workflows').filter((name) =>
       /\.ya?ml$/i.test(name),
@@ -452,22 +371,18 @@ describe('disposable local runner workflow contracts', () => {
   });
 
   it.each([
-    ['hosted scalar', 'runs-on: ubuntu-latest'],
-    ['hosted array', 'runs-on: [ubuntu-latest, it-inventory-light]'],
+    ['other hosted image', 'runs-on: ubuntu-latest'],
+    ['hosted array', 'runs-on: [ubuntu-24.04, extra]'],
     ['dynamic scalar', "runs-on: '${{ matrix.runner }}'"],
-    ['dynamic profile', "runs-on: [self-hosted, '${{ inputs.runner }}']"],
-    ['unapproved label', 'runs-on: [self-hosted, it-inventory-ephemeral]'],
-    ['runner group', 'runs-on: {group: arbitrary, labels: it-inventory-light}'],
+    ['self-hosted', 'runs-on: [self-hosted, it-inventory-light]'],
+    ['runner group', 'runs-on: {group: arbitrary, labels: ubuntu-24.04}'],
     ['missing routing', 'steps: []'],
     ['reusable workflow', 'uses: ./.github/workflows/ci.yml'],
     [
       'remote reusable workflow',
       'uses: owner/repo/.github/workflows/ci.yml@main',
     ],
-    [
-      'pilot expression outside reviewed job',
-      `runs-on:\n      - self-hosted\n      - ${pilotLabel}`,
-    ],
+    ['unreviewed hosted job', 'runs-on: ubuntu-24.04\n    timeout-minutes: 5'],
   ])('rejects a newly added workflow/job with %s', (_name, body) => {
     const futureWorkflow = `name: Newly added workflow\non: workflow_dispatch\njobs:\n  future_job:\n    ${body}\n`;
     expect(() => auditWorkflowRouting('future.yaml', futureWorkflow)).toThrow();
@@ -506,7 +421,7 @@ describe('disposable local runner workflow contracts', () => {
     expect(() =>
       auditWorkflowRouting(
         'preview-access.yml',
-        'jobs:\n  provision:\n    runs-on: ubuntu-24.04\n',
+        'jobs:\n  provision:\n    runs-on: [self-hosted, it-inventory-light]\n    timeout-minutes: 15\n',
       ),
     ).toThrow('preview-access.yml:provision: unapproved runs-on');
     expect(() =>
@@ -549,93 +464,27 @@ describe('disposable local runner workflow contracts', () => {
     ).toThrow('ci.yml: room isolation outside reviewed step');
   });
 
-  it('accepts fixed normal profiles for a new workflow but rejects an added hosted sibling job', () => {
-    const futureWorkflow =
-      'jobs:\n  future_job:\n    runs-on: [self-hosted, it-inventory-light]\n    steps:\n      - uses: actions/checkout@reviewed\n';
-    expect(auditWorkflowRouting('future.yaml', futureWorkflow)).toBe(1);
-    expect(() =>
-      auditWorkflowRouting(
-        'future.yaml',
-        `${futureWorkflow}  overlooked_job:\n    runs-on: windows-latest\n`,
-      ),
-    ).toThrow('future.yaml:overlooked_job');
-  });
-
-  it('keeps the remaining self-hosted workflows on reviewed profiles without Actions cache', () => {
-    const workflows = ['ci.yml', 'preview-access.yml'];
-    const profiles = {
-      reuse_evidence: 'hosted',
-      browser: 'hosted',
-      required: 'hosted',
-      production_database: 'hosted',
-      provision: 'light',
-    };
+  it('runs every workflow job on the hosted runner without Actions cache', () => {
     let jobs = 0;
-    for (const name of workflows) {
+    for (const [name, expected] of Object.entries(hostedJobs)) {
       const workflow = readWorkflow(name);
-      expect(workflow, name).not.toMatch(/\bcache:\s*npm|actions\/cache@/);
-      for (const [job, body] of Object.entries(load(workflow).jobs)) {
-        expect(profiles[job], `${name}:${job}`).toBeDefined();
-        expect(body['runs-on'], `${name}:${job}`).toEqual(
-          profiles[job] === 'hosted'
-            ? hostedRunner
-            : ['self-hosted', `it-inventory-${profiles[job]}`],
-        );
+      expect(workflow, name).not.toMatch(
+        /\bcache:\s*npm|actions\/cache@|self-hosted/,
+      );
+      const definitions = load(workflow).jobs;
+      expect(Object.keys(definitions), name).toEqual(Object.keys(expected));
+      for (const [job, body] of Object.entries(definitions)) {
+        expect(body['runs-on'], `${name}:${job}`).toBe(hostedRunner);
+        expect(body['timeout-minutes'], `${name}:${job}`).toBe(expected[job]);
         jobs += 1;
       }
-      expect(workflow, name).not.toContain('it-inventory-ephemeral');
     }
-    expect(jobs).toBe(5);
-  });
-
-  it('isolates the pilot on a SHA-specific runner label without the generic assignment', () => {
-    const pilotJobs = pilot.split(/\r?\njobs:\r?\n/)[1];
-    expect(pilotJobs.match(/^  [\w-]+:\s*$/gm)).toEqual(['  pilot:']);
-    expect(pilotJobs.match(/^    runs-on:[\s\S]*?(?=^    \S)/gm)).toEqual([
-      "    runs-on:\n      - self-hosted\n      - ${{ format('it-inventory-pilot-{0}', github.event.pull_request.head.sha || github.sha) }}\n".replaceAll(
-        '\n',
-        pilot.includes('\r\n') ? '\r\n' : '\n',
-      ),
-    ]);
-    expect(pilot).not.toContain('it-inventory-ephemeral');
-    expect(pilot).toContain(
-      'github.event.pull_request.head.repo.full_name == github.repository',
-    );
-    expect(pilot).toContain(
-      "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
-    );
-  });
-
-  it('supersedes older pilot runs per PR while keeping PRs and manual main dispatches separate', () => {
-    const { concurrency } = load(pilot);
-    const expression = '${{ github.event.pull_request.number || github.ref }}';
-    expect(concurrency).toEqual({
-      group: `local-runner-pilot-${expression}`,
-      'cancel-in-progress': true,
-    });
-
-    const groupFor = ({ pullRequestNumber, ref }) =>
-      concurrency.group.replace(expression, String(pullRequestNumber || ref));
+    expect(jobs).toBe(8);
     expect(
-      groupFor({
-        pullRequestNumber: 53,
-        ref: 'refs/pull/53/merge',
-        headSha: 'older-head-sha',
-      }),
-    ).toBe(
-      groupFor({
-        pullRequestNumber: 53,
-        ref: 'refs/pull/53/merge',
-        headSha: 'newer-head-sha',
-      }),
-    );
-    expect(
-      groupFor({ pullRequestNumber: 54, ref: 'refs/pull/54/merge' }),
-    ).not.toBe(groupFor({ pullRequestNumber: 53, ref: 'refs/pull/53/merge' }));
-    expect(groupFor({ ref: 'refs/heads/main' })).toBe(
-      'local-runner-pilot-refs/heads/main',
-    );
-    expect(pilot).not.toMatch(/uses:\s*actions\/checkout@|secrets\./);
+      readdirSync('.github/workflows')
+        .filter((name) => /\.ya?ml$/i.test(name))
+        .sort(),
+    ).toEqual(Object.keys(hostedJobs).sort());
   });
 
   it('bounds optional failure uploads without delaying or changing the required validation decision', () => {

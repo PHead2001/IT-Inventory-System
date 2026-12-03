@@ -18,7 +18,7 @@ concurrency:
 jobs:
   provision:
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, it-inventory-light]
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: preview-access
     concurrency:

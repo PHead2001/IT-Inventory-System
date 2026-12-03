@@ -20,7 +20,7 @@ jobs:
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.conclusion == 'success'
       )
-    runs-on: [self-hosted, it-inventory-light]
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     environment: production-database
     steps:
@@ -40,7 +40,7 @@ jobs:
   sync_git:
     if: github.event_name == 'workflow_run'
     needs: prepare_staging
-    runs-on: [self-hosted, it-inventory-light]
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Fast-forward staging to the released main SHA
@@ -67,7 +67,7 @@ jobs:
         github.event_name == 'workflow_dispatch'
       )
     needs: [prepare_staging, sync_git]
-    runs-on: [self-hosted, it-inventory-light]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: production-database
     steps:
