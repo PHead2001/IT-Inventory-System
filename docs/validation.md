@@ -71,35 +71,40 @@ failure is intentional uncertified feedback, not a defect to repair with a push.
 
 Foundation CI handles opened, reopened,
 synchronize, ready_for_review and converted_to_draft events, cancelling superseded
-runs for that PR. By default a draft uses a light runner and ends the stable
-`required` check with an explicit uncertified failure before dependency
-installation. Missing or malformed PR state is also rejected. Drafts emit no
-full-completion or executed workflow-source marker and cannot supply reusable
-success evidence. Marking ready
-for review runs the full heavy gate for the current SHA; converting back to draft
-invalidates certification even when the head SHA is unchanged.
+runs for that PR. Every Foundation CI job runs on GitHub-hosted `ubuntu-24.04`;
+the repository is public, so standard hosted minutes are not metered. A draft
+ends the stable `required` check with an explicit uncertified failure before
+dependency installation. Missing or malformed PR state is also rejected. Drafts
+emit no full-completion or executed workflow-source marker and cannot supply
+reusable success evidence. Marking ready for review runs the full gate for the
+current SHA; converting back to draft invalidates certification even when the
+head SHA is unchanged.
 
-For the temporary closeout of PRs 62, 64, 65, 66 and 67, Foundation CI routes only
-the `required` job to GitHub-hosted `ubuntu-24.04` when the event is `pull_request`
-in `PHead2001/IT-Inventory-System` and the head repository matches. This includes
-drafts, whose existing uncertified decision still applies. Every other case uses
-the existing light/heavy routing. For open, ready PRs from the matching
-repository, the required job allows eighty minutes on 62, 64, 65 and 67. PR 66
-has a sixty-minute deadline. The broader limit gives the hosted runner time to finish
-after a sixty-minute run reached the deadline during parallel browser testing.
-For 62, 64, 65 and 67, the browser step runs the 29 cases in `00-room.spec.ts` in the
-single-worker exclusive phase alongside the five already-exclusive room cases.
-The other browser files follow the normal partition, with up to two workers in
-the parallel phase. Local, focused and other CI runs follow the default schedule.
-Other required jobs retain forty minutes. The full validation chain still
-includes database cleanup and bounds failure artifact upload to two minutes.
+Browser workflows run in the `browser` matrix job, one fresh hosted machine per
+shard, each with its own locked install, disposable database, backend-specific
+build, browser preparation and cleanup. Pinned Playwright shards only top-level
+projects, so `scripts/e2e-shard.mjs` selects one full-suite project per shard:
+six shards of the single-worker `chromium-exclusive` project and two of
+`chromium-parallel`, which drops only its ordering dependency on the exclusive
+project because each shard owns a fresh database. `00-room.spec.ts` runs in the
+exclusive project on hosted shards. A discovery regression proves the shards run
+every full-suite case exactly once. Because shards do not share database state,
+each spec must create the records it needs rather than relying on another spec.
+Shards do not cancel each other on failure, and each uploads its own bounded
+failure artifact.
+
+The `required` job waits for every shard. Its `Prepare browser` and
+`Validate browser workflows` gates pass only when the `browser` job result is
+success, so a failed, cancelled or skipped shard fails the stable check. It then
+runs the offline application validation and database start/reset/tests/type
+comparison itself. Deadlines are 45 minutes for each browser shard and for
+`required`, 5 for the reuse probe and 20 for production database delivery.
 
 Ready PRs retain fresh locked installation, the offline application build, clean
 database start/reset/tests/type comparison, browser preparation, backend-specific
 E2E build/browser execution and cleanup. Both builds are intentional: the offline
 build proves database independence, and the E2E build binds runtime public backend
-values. The installed runner's deadline and measured job duration require separate
-evidence.
+values.
 
 Main retains its conservative exact-tree, latest-attempt reuse proof and immediate
 reverification of all mandatory evidence steps and the workflow-source marker. Missing or invalid evidence
@@ -113,8 +118,7 @@ clean worktree, local/remote parity or applicable preview/visual acceptance.
 
 The default schedule starts `00-room.spec.ts` early in the two-worker
 parallel phase. Pinned Playwright sorts file groups lexically and dispatches them
-in that order. The hosted closeout schedule above puts that file first in the
-exclusive phase. Discovery regressions compare the collected case identities
+in that order. Hosted CI shards put that file first in the exclusive project. Discovery regressions compare the collected case identities
 across all schedules and check room-first ordering in the default parallel phase.
 
 The three global occupancy snapshot journeys live in
@@ -2021,3 +2025,56 @@ populated desktop/390px Full/Reduced both-theme proof and canonical exact-SHA
 certification remain pending. Current Overview hero/stat tilt uses the same stationary owner and decorative
 inner wrapper; native visual acceptance remains pending. Future A403 replacement
 hosts must retain these adapters.
+
+## U303/A305 selective current-tree preparation
+
+The grouped inventory slice is locally reconciled over PR66 `beba9904`, preserving
+the current PR64/65/66 and dependency-patch evidence above. Historical donor
+264/267-case counts in [inventory views](inventory-views.md) do not validate this
+candidate. Focused suites cover views/preferences/raw-reader retirement, page
+readiness/search/export/return state, Peek, current shortfall and shared
+holding/list/count/spring presentation. Run them through the canonical Vitest
+command when the bounded development lease and trusted dependency setup permit.
+
+The approved forward migration and SQL/REST fixtures remain subject to clean
+replay, forward upgrade, canonical type generation/comparison, complete DB/RLS
+checks and real API/concurrency/timeout/query-cost proof. Populated desktop and
+390px Full/Reduced both-theme browser inspection, before/after captures, exact-SHA
+CI and fresh review remain required. No application, database or browser gate is
+claimed by this source-only integration checkpoint.
+
+The November 20 local reconciliation joins exact main
+`ac841de496bc969156a4467a1b66c495996037b0` without conflicts and appends the
+unpublished grouped migration as `20261119061422_inventory_grouped_views.sql`
+after main's Overview UTC migration, preserving its SQL bytes. Static ordering
+and whitespace checks do not certify schema execution. Existing retained local
+evidence ends at 47 migrations through `20261019193000`, with no grouped RPC;
+no current local/hosted history or application/database/browser gate was run
+for this reconciliation. The generated-type and forward-upgrade checks above
+remain required before acceptance.
+
+## Selective U313 current-tree validation — 2026-11-06
+
+The history donor is reconciled onto grouped checkpoint `9ee2d63b`, retaining
+current UI, privacy and grouped return contracts. Historical donor test/memory
+counts in [history tools](history-tools.md) do not certify this candidate. Current
+focused typecheck/Vitest, DB replay/upgrade/types/RLS, actual REST timeout/snapshot
+proof, export-memory, authenticated downloads, desktop/390px both-theme
+Full/Reduced/native AT and final exact-SHA gates remain required.
+
+The canonical `test:db` path already runs `tests/integration/custody.ts`, which
+awaits `historyToolsProof` from `tests/integration/history-tools.ts` with its owned
+caller/session. No duplicate standalone invocation is added. The existing
+`test:export:memory` gate includes the authored complete-history fixtures. All
+history proof and download endpoints use the current shared loopback target validator before
+new client construction. None of these runtime gates was run during preparation.
+
+The November 20 dependent-source join merges grouped
+`e94096791e21f7775f94105179193d0a2fc9815b` into local History `6dfdc525`.
+Its grouped public types are retained; History RPC types still need actual
+generation/comparison. History's unpublished SQL appends unchanged as
+`20261119061423_inventory_history_tools.sql`, preserving the exact grouped
+49-migration prefix before this 50th migration. Append-only documentation
+conflicts retain both histories. No runtime database, browser, full test suite
+or hosted gate was run for this join; grouped and History acceptance remain
+separate and pending.

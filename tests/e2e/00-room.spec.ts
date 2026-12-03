@@ -2177,7 +2177,10 @@ test('search focuses the room and aggregate selection survives reload and browse
 }) => {
   test.setTimeout(60_000);
   await login(page);
-  await page.goto('/inventory?q=' + encodeURIComponent(inventoryName));
+  // Holdings rows expose one room link per stocked location.
+  await page.goto(
+    '/inventory?' + new URLSearchParams({ q: inventoryName, view: 'holdings' }),
+  );
   await page
     .getByRole('link', { name: 'Show ITC-S1A in room', exact: true })
     .click();
@@ -2590,7 +2593,10 @@ test('unavailable WebGL preserves location inventory, search and ordinary detail
   await expect(
     page.getByRole('heading', { name: inventoryName, exact: true }),
   ).toBeVisible();
-  await page.goto('/inventory?q=' + encodeURIComponent(inventoryName));
+  // Holdings rows expose one room link per stocked location.
+  await page.goto(
+    '/inventory?' + new URLSearchParams({ q: inventoryName, view: 'holdings' }),
+  );
   await expect(
     page.getByRole('link', { name: inventoryName, exact: true }),
   ).toHaveCount(2);

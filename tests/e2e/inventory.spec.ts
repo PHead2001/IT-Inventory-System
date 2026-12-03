@@ -20,6 +20,7 @@ import { expect, test, type Page, type Locator } from '@playwright/test';
 import { countFeedback } from './count-feedback-support';
 import fixture from '../fixtures/auth.json' with { type: 'json' };
 import { chooseLocation } from './location-picker';
+import { openMoreHistoryFilters } from './history-filter-controls';
 import { createClient } from '@supabase/supabase-js';
 
 async function login(page: Page, role: 'staff' | 'viewer' = 'staff') {
@@ -156,7 +157,10 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
   const detailUrl = page.url();
   const name = await page.getByRole('heading', { level: 1 }).innerText(),
     viewport = page.viewportSize();
-  await page.goto('/inventory?q=' + encodeURIComponent(name));
+  // Per-location rows expose each holding's location link; grouped rows summarize.
+  await page.goto(
+    '/inventory?' + new URLSearchParams({ q: name, view: 'holdings' }),
+  );
   const record = page.getByRole('link', { name, exact: true }),
     row = page.locator('[id^="inventory-row-"]').filter({ has: record });
   await expect(record).toBeVisible();
@@ -194,6 +198,7 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
     { auth: { persistSession: false, autoRefreshToken: false } },
   );
+  const siteCode = 'E2E-ISSUE-' + randomUUID().slice(0, 8).toUpperCase();
   try {
     expect(
       (
@@ -203,6 +208,13 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
         })
       ).error,
     ).toBeNull();
+    // Issue needs an active destination site. Own one instead of relying on
+    // sites another spec happened to leave in this database.
+    await acceptanceCommand(client, 'site_create', {
+      code: siteCode,
+      name: 'Issue source fixture ' + siteCode,
+      notes: null,
+    });
     const before = await client
       .from('quantity_items')
       .select('name,version,updated_at')
@@ -289,6 +301,18 @@ test('empty normalized edits leave history unchanged, Receive defaults once, and
       issue.getByRole('option', { name: /1B.*13 units available/ }),
     ).toBeVisible();
   } finally {
+    const site = await client
+      .from('sites')
+      .select('id,version,active')
+      .eq('code', siteCode)
+      .maybeSingle();
+    if (site.data?.active)
+      await acceptanceCommand(client, 'site_set_active', {
+        site_id: site.data.id,
+        expected_version: String(site.data.version),
+        active: false,
+        reason: 'Owned issue fixture cleanup',
+      });
     // This SDK client owns a separate session from the browser and parallel
     // fixtures sharing the staff account. End only its own fixture session.
     await client.auth.signOut({ scope: 'local' });
@@ -999,7 +1023,10 @@ test('quantity core persists multi-location receives, partial and all transfers,
   await expect(
     page.getByText('Record details updated', { exact: true }),
   ).toHaveCount(0);
-  await page.goto('/inventory?q=' + encodeURIComponent(name));
+  // One holdings row per location; the default grouped view shows one item row.
+  await page.goto(
+    '/inventory?' + new URLSearchParams({ q: name, view: 'holdings' }),
+  );
   await expect(
     page.getByRole('link', { name: name + ' updated', exact: true }),
   ).toHaveCount(2);
@@ -1100,6 +1127,7 @@ test('quantity core persists multi-location receives, partial and all transfers,
     page.getByRole('heading', { name: 'Quantity item archived', exact: true }),
   ).toBeVisible();
   const historyFilter = page.getByRole('form', { name: 'Filter history' });
+  await openMoreHistoryFilters(historyFilter);
   await chooseLocation(historyFilter, 'Location', 'ITC-L');
   await historyFilter
     .getByRole('button', { name: 'Filter history', exact: true })
